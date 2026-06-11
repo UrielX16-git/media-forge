@@ -18,7 +18,7 @@ from typing import Optional, Dict, List
 
 APP_NAME = "Video to Audio"
 APP_VERSION = "1.0.0"
-WINDOW_WIDTH = 960
+WINDOW_WIDTH = 1000
 WINDOW_HEIGHT = 700
 
 VIDEO_EXTENSIONS = {
@@ -61,6 +61,12 @@ QUALITY_OPTIONS = [
 
 # Formatos en los que NO se aplica selector de calidad
 LOSSLESS_FORMATS = {".wav", ".flac", "Original (Sin Pérdida)"}
+
+# Controla si se recrea la estructura de carpetas de origen dentro de la carpeta 'convertidos'
+PRESERVE_DIRECTORY_STRUCTURE = True
+
+# Nombre de la carpeta donde se guardarán los resultados convertidos
+OUTPUT_FOLDER_NAME = "Convertidos"
 
 def get_bundled_path(name: str) -> str:
     """Devuelve la ruta al ejecutable, o cae al PATH del sistema."""
@@ -166,33 +172,34 @@ def get_unique_path(filepath: str) -> str:
 class FileItemWidget(ctk.CTkFrame):
     """Un archivo en la lista."""
 
-    def __init__(self, master, filepath: str, index: int, **kwargs):
+    def __init__(self, master, filepath: str, index: int, display_name: Optional[str] = None, **kwargs):
         self._base_fg = ("gray92", "gray17") if index % 2 == 0 else ("gray88", "gray20")
         super().__init__(master, fg_color=self._base_fg, corner_radius=8, height=46, **kwargs)
 
         self.filepath = filepath
         self.filename = os.path.basename(filepath)
+        self.display_name = display_name if display_name else self.filename
         self.audio_info: Optional[Dict] = None
         self.selected = ctk.BooleanVar(value=True)
 
         self.pack_propagate(False)
         self.grid_columnconfigure(1, weight=1)
 
-        # ── Checkbox ──
+        # Checkbox
         self.checkbox = ctk.CTkCheckBox(
             self, text="", variable=self.selected,
             width=24, checkbox_width=20, checkbox_height=20, corner_radius=4,
         )
         self.checkbox.grid(row=0, column=0, padx=(12, 4), pady=10)
 
-        # ── Nombre del archivo ──
+        # Nombre del archivo
         self.name_label = ctk.CTkLabel(
-            self, text=self.filename,
+            self, text=self.display_name,
             font=ctk.CTkFont(size=13), anchor="w",
         )
         self.name_label.grid(row=0, column=1, padx=(4, 10), pady=10, sticky="w")
 
-        # ── Tamaño del archivo ──
+        # Tamaño del archivo
         try:
             fsize = os.path.getsize(filepath)
             size_str = format_size(fsize)
@@ -204,7 +211,7 @@ class FileItemWidget(ctk.CTkFrame):
         )
         self.size_label.grid(row=0, column=2, padx=(0, 8), pady=10)
 
-        # ── Contenedor de info de audio (derecha) ──
+        # Contenedor de info de audio
         self.info_frame = ctk.CTkFrame(self, fg_color="transparent")
         self.info_frame.grid(row=0, column=3, padx=(0, 12), pady=10, sticky="e")
 
@@ -376,7 +383,7 @@ class App(ctk.CTk):
         # Estado vacío
         self.empty_label = ctk.CTkLabel(
             self.file_list_frame,
-            text="No se encontraron archivos de video en esta carpeta",
+            text="No se encontraron archivos de video en esta carpeta (máx. 5 niveles de subcarpetas)",
             font=ctk.CTkFont(size=14), text_color="gray50",
         )
 
@@ -486,7 +493,7 @@ class App(ctk.CTk):
     # Escaneo
 
     def scan_directory(self, directory: str):
-        """Escanea una carpeta buscando archivos."""
+        """Escanea una carpeta buscando archivos recursivamente hasta 5 niveles."""
         self.current_dir = directory
         self.path_label.configure(text=directory)
 
@@ -497,16 +504,30 @@ class App(ctk.CTk):
         self.empty_label.pack_forget()
 
         video_files: List[str] = []
+
+        def scan_recursive(dir_path: str, depth: int):
+            try:
+                for entry in sorted(os.listdir(dir_path)):
+                    full_path = os.path.join(dir_path, entry)
+                    if os.path.isdir(full_path):
+                        # Evitar la carpeta de salida
+                        if entry.lower() == OUTPUT_FOLDER_NAME.lower():
+                            continue
+                        if depth < 5:
+                            scan_recursive(full_path, depth + 1)
+                    elif os.path.isfile(full_path):
+                        ext = os.path.splitext(entry)[1].lower()
+                        if ext in VIDEO_EXTENSIONS:
+                            video_files.append(full_path)
+            except PermissionError:
+                # Omitir de forma silenciosa si no hay permisos para acceder a una carpeta específica
+                pass
+
         try:
-            for f in sorted(os.listdir(directory)):
-                full = os.path.join(directory, f)
-                if os.path.isfile(full):
-                    ext = os.path.splitext(f)[1].lower()
-                    if ext in VIDEO_EXTENSIONS:
-                        video_files.append(full)
-        except PermissionError:
+            scan_recursive(directory, 0)
+        except Exception as e:
             messagebox.showerror(
-                "Error", f"No se puede acceder a la carpeta:\n{directory}"
+                "Error", f"Error al acceder a la carpeta:\n{directory}\n{str(e)}"
             )
             return
 
@@ -525,7 +546,18 @@ class App(ctk.CTk):
             # Evitar duplicados
             if any(w.filepath == fp for w in self.file_widgets):
                 continue
-            widget = FileItemWidget(self.file_list_frame, fp, start_idx + i)
+
+            # Calcular ruta relativa si está dentro del directorio actual
+            try:
+                rel = os.path.relpath(fp, self.current_dir)
+                if rel.startswith("..") or os.path.isabs(rel):
+                    display_name = os.path.basename(fp)
+                else:
+                    display_name = rel
+            except ValueError:
+                display_name = os.path.basename(fp)
+
+            widget = FileItemWidget(self.file_list_frame, fp, start_idx + i, display_name=display_name)
             widget.pack(fill="x", pady=(0, 2))
             self.file_widgets.append(widget)
             new_widgets.append(widget)
@@ -624,7 +656,6 @@ class App(ctk.CTk):
     def _convert_single(self, widget: FileItemWidget, format_info: Dict, quality_str: str):
         """Convierte un solo archivo usando FFmpeg."""
         input_path = widget.filepath
-        base_name = os.path.splitext(input_path)[0]
 
         # Determinar extensión de salida
         if format_info['ext'] is None:
@@ -632,7 +663,30 @@ class App(ctk.CTk):
         else:
             ext = format_info['ext']
 
-        output_path = get_unique_path(base_name + ext)
+        # Localizar el destino bajo la carpeta de resultados
+        root_dir = self.current_dir
+        if PRESERVE_DIRECTORY_STRUCTURE:
+            try:
+                rel_path = os.path.relpath(input_path, root_dir)
+                if not (rel_path.startswith("..") or os.path.isabs(rel_path)):
+                    # El archivo está bajo la carpeta actual
+                    rel_dir, filename = os.path.split(rel_path)
+                    target_dir = os.path.join(root_dir, OUTPUT_FOLDER_NAME, rel_dir)
+                else:
+                    filename = os.path.basename(input_path)
+                    target_dir = os.path.join(root_dir, OUTPUT_FOLDER_NAME)
+            except ValueError:
+                filename = os.path.basename(input_path)
+                target_dir = os.path.join(root_dir, OUTPUT_FOLDER_NAME)
+        else:
+            filename = os.path.basename(input_path)
+            target_dir = os.path.join(root_dir, OUTPUT_FOLDER_NAME)
+
+        # Asegurar que el directorio de salida existe
+        os.makedirs(target_dir, exist_ok=True)
+
+        base_name = os.path.splitext(filename)[0]
+        output_path = get_unique_path(os.path.join(target_dir, base_name + ext))
 
         # Construir comando ffmpeg
         ffmpeg = get_bundled_path('ffmpeg.exe')
