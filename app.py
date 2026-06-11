@@ -13,6 +13,7 @@ import sys
 import subprocess
 import threading
 import json
+import time
 from typing import Optional, Dict, List
 
 
@@ -438,11 +439,21 @@ class App(ctk.CTk):
         self.progress_bar.pack(fill="x", pady=(4, 0))
         self.progress_bar.set(0)
 
+        # Contenedor para etiquetas de estado y tiempo restante
+        labels_frame = ctk.CTkFrame(pf, fg_color="transparent")
+        labels_frame.pack(fill="x", pady=(4, 0))
+
         self.status_label = ctk.CTkLabel(
-            pf, text="Listo para convertir",
+            labels_frame, text="Listo para convertir",
             font=ctk.CTkFont(size=12), text_color="gray50",
         )
-        self.status_label.pack(anchor="w", pady=(4, 0))
+        self.status_label.pack(side="left")
+
+        self.eta_label = ctk.CTkLabel(
+            labels_frame, text="",
+            font=ctk.CTkFont(size=12), text_color="gray50",
+        )
+        self.eta_label.pack(side="right")
 
     def _build_actions(self):
         af = ctk.CTkFrame(self, fg_color="transparent", height=58)
@@ -628,6 +639,11 @@ class App(ctk.CTk):
         format_info = FORMAT_OPTIONS[format_key]
         quality_str = self.quality_var.get()
 
+        # Medición de tiempo y duración total de los archivos
+        start_time = time.time()
+        total_source_duration = sum(w.audio_info['duration'] for w in widgets if w.audio_info and 'duration' in w.audio_info)
+        eta_text = "Tiempo restante: calculando..."
+
         for i, widget in enumerate(widgets):
             if self._cancel_flag:
                 break
@@ -636,6 +652,7 @@ class App(ctk.CTk):
                 0, self._update_status,
                 f"Convirtiendo ({i + 1}/{total}): {widget.filename}",
                 i / total,
+                eta_text
             )
 
             try:
@@ -644,10 +661,25 @@ class App(ctk.CTk):
             except Exception as exc:
                 errors.append((widget.filename, str(exc)))
 
+            # Calcular el tiempo restante estimado
+            elapsed_time = time.time() - start_time
+            processed_source_duration = sum(widgets[k].audio_info['duration'] for k in range(i + 1) if widgets[k].audio_info and 'duration' in widgets[k].audio_info)
+
+            if processed_source_duration > 0:
+                remaining_source_duration = total_source_duration - processed_source_duration
+                remaining_time = remaining_source_duration * elapsed_time / processed_source_duration
+                eta_text = f"Tiempo restante: {format_duration(remaining_time)}"
+            else:
+                # Fallback por cantidad de archivos
+                remaining_files = total - (i + 1)
+                remaining_time = elapsed_time * remaining_files / (i + 1)
+                eta_text = f"Tiempo restante: {format_duration(remaining_time)}"
+
             self.after(
                 0, self._update_status,
                 f"Convirtiendo ({i + 1}/{total}): {widget.filename}",
                 (i + 1) / total,
+                eta_text
             )
 
         was_cancelled = self._cancel_flag
@@ -724,9 +756,10 @@ class App(ctk.CTk):
             err_msg = process.stderr[-500:] if process.stderr else "Error desconocido"
             raise RuntimeError(err_msg)
 
-    def _update_status(self, text: str, progress: float):
+    def _update_status(self, text: str, progress: float, eta_text: str = ""):
         self.status_label.configure(text=text)
         self.progress_bar.set(max(0.0, min(1.0, progress)))
+        self.eta_label.configure(text=eta_text)
 
     def _conversion_done(
         self, completed: int, total: int, errors: list, was_cancelled: bool,
@@ -734,6 +767,7 @@ class App(ctk.CTk):
         """Llamada cuando termina (o se cancela) la conversión."""
         self.is_converting = False
         self._cancel_flag = False
+        self.eta_label.configure(text="")
 
         # Restaurar botón
         self.convert_btn.configure(
