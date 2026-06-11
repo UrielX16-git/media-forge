@@ -34,7 +34,12 @@ __pycache__/
 *.pyd
 .venv/
 .env
+VideoToAudio.spec
+ffmpeg.exe
+ffprobe.exe
+
 build.py
 downloader.py
 
 /test
+/build

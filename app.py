@@ -280,12 +280,6 @@ class App(ctk.CTk):
         self._cancel_flag = False
 
         # Construir UI
-        self.current_dir = os.getcwd()
-        self.file_widgets: List[FileItemWidget] = []
-        self.is_converting = False
-        self._cancel_flag = False
-
-        # Construir UI
         self._build_header()
         self._build_folder_bar()
         self._build_file_list()
