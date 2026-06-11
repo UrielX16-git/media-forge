@@ -421,11 +421,13 @@ class App(ctk.CTk):
         )
         self.quality_menu.pack(side="left", padx=(8, 10))
 
-        ctk.CTkLabel(
-            self.quality_frame,
-            text="Calidades superiores al original no mejoran la calidad real",
-            font=ctk.CTkFont(size=11), text_color="gray50",
-        ).pack(side="left", padx=(4, 0))
+        self.mono_var = ctk.BooleanVar(value=False)
+        self.mono_checkbox = ctk.CTkCheckBox(
+            self.quality_frame, text="Convertir a mono",
+            variable=self.mono_var, font=ctk.CTkFont(size=12),
+            checkbox_width=18, checkbox_height=18,
+        )
+        self.mono_checkbox.pack(side="left", padx=(10, 0))
 
         # Oculto por defecto
         self._on_format_change("Original (Sin Pérdida)")
@@ -625,6 +627,7 @@ class App(ctk.CTk):
         )
         self.format_menu.configure(state="disabled")
         self.quality_menu.configure(state="disabled")
+        self.mono_checkbox.configure(state="disabled")
 
         threading.Thread(
             target=self._convert_worker, args=(selected,), daemon=True,
@@ -638,6 +641,7 @@ class App(ctk.CTk):
         format_key = self.format_var.get()
         format_info = FORMAT_OPTIONS[format_key]
         quality_str = self.quality_var.get()
+        to_mono = self.mono_var.get()
 
         # Medición de tiempo y duración total de los archivos
         start_time = time.time()
@@ -656,7 +660,7 @@ class App(ctk.CTk):
             )
 
             try:
-                self._convert_single(widget, format_info, quality_str)
+                self._convert_single(widget, format_info, quality_str, to_mono)
                 completed += 1
             except Exception as exc:
                 errors.append((widget.filename, str(exc)))
@@ -685,7 +689,7 @@ class App(ctk.CTk):
         was_cancelled = self._cancel_flag
         self.after(0, self._conversion_done, completed, total, errors, was_cancelled)
 
-    def _convert_single(self, widget: FileItemWidget, format_info: Dict, quality_str: str):
+    def _convert_single(self, widget: FileItemWidget, format_info: Dict, quality_str: str, to_mono: bool):
         """Convierte un solo archivo usando FFmpeg."""
         input_path = widget.filepath
 
@@ -738,6 +742,8 @@ class App(ctk.CTk):
                 else:
                     bitrate = quality_str.split(" ")[0]
                     cmd.extend(['-b:a', f'{bitrate}k'])
+            if to_mono:
+                cmd.extend(['-ac', '1'])
 
         cmd.append(output_path)
 
@@ -778,6 +784,7 @@ class App(ctk.CTk):
         )
         self.format_menu.configure(state="normal")
         self.quality_menu.configure(state="normal")
+        self.mono_checkbox.configure(state="normal")
 
         if errors:
             error_msg = "\n".join(
